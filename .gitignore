@@ -1,0 +1,45 @@
+# Local datasets, experiment runs, and research material
+/data/
+/papers/
+/prompts and documentations/
+
+# Python environments and generated files
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+.venv/
+venv/
+env/
+.coverage
+htmlcov/
+build/
+dist/
+*.egg-info/
+
+# Large data and model artifacts
+*.mp4
+*.npy
+*.npz
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+*.zip
+*.rar
+
+# Local settings, logs, and credentials
+.vscode/
+.idea/
+.env
+.env.*
+!.env.example
+*.log
+*.pem
+*.key
+
+# Operating system files
+.DS_Store
+Thumbs.db

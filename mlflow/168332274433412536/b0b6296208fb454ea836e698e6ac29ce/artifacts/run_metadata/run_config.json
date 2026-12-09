@@ -1,0 +1,50 @@
+{
+  "run_name": "2026-12-09_09-45__videomae-base__patient_split=True",
+  "source_script": "C:\\Users\\EXCALIBUR\\Desktop\\Python\\CODES\\laparoscopic_video_classifier\\code\\finetune_videomae_slam.py",
+  "dataset": {
+    "name": "slam_figshare_28104782_v3",
+    "clips": 4097,
+    "patients": 34,
+    "num_classes": 7,
+    "class_names": [
+      "AbdominalEntry",
+      "HookCut",
+      "LocPanoView",
+      "Needle",
+      "PanoView",
+      "Suction",
+      "UseClipper"
+    ]
+  },
+  "splits": {
+    "patient_split": true,
+    "test_fraction": 0.2,
+    "val_fraction": 0.15,
+    "train": 2839,
+    "val": 678,
+    "test": 580,
+    "k_folds": 10
+  },
+  "model": {
+    "weights": "MCG-NJU/videomae-base-finetuned-kinetics",
+    "arch": "videomae-base",
+    "num_params_M": 86.2,
+    "num_frames": 16,
+    "image_size": 224,
+    "dropout": 0.1
+  },
+  "training": {
+    "optimizer": "adamw",
+    "lr": 0.0002,
+    "warmup_ratio": 0.1,
+    "cos_lr": true,
+    "epochs": 35,
+    "batch": 4,
+    "patience": 15,
+    "weight_decay": 0.01,
+    "label_smooth": 0.1,
+    "grad_clip": 1.0,
+    "seed": 42,
+    "device": "cuda:0"
+  }
+}

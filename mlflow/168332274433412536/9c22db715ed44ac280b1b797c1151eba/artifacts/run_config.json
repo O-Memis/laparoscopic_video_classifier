@@ -1,0 +1,29 @@
+{
+  "run_id": "20261209_025605",
+  "settings": {
+    "seed": 42,
+    "patient_split": false,
+    "model_name": "MCG-NJU/videomae-base-finetuned-kinetics",
+    "num_frames": 16,
+    "image_size": 224,
+    "lr": 0.0001,
+    "batch_size": 2,
+    "epochs": 3,
+    "patience": 3,
+    "weight_decay": 0.01,
+    "grad_clip": 1.0,
+    "label_smooth": 0.1,
+    "pilot_max_train_steps": 0,
+    "pilot_max_val_steps": 0,
+    "device": "cuda:0"
+  },
+  "split_sizes": {
+    "train": 2864,
+    "val": 611,
+    "test": 622
+  },
+  "test_metrics": {
+    "acc": 0.9598070739549839,
+    "f1_weighted": 0.960508934655872
+  }
+}
