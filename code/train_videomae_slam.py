@@ -65,6 +65,9 @@ torch.manual_seed(seed)
 torch.backends.cuda.matmul.allow_tf32 = True
 torch.backends.cudnn.allow_tf32 = True
 
+# allocator guard against fragmentation over long runs (90 epochs)
+os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+
 # Paths
 repo_root    = os.path.dirname(os.path.dirname(os.path.abspath(__file__))) if "__file__" in globals() else os.getcwd()
 clips_dir    = os.path.join(repo_root, "data", "slam", "clips")
@@ -84,13 +87,14 @@ model_weights = "MCG-NJU/videomae-base-finetuned-kinetics"   # ViT-B 86M, K400 h
 num_labels    = 7
 
 optimizer    = "adamw"
-lr           = 2e-4          # linear-scaled from pilot (batch 2 @ 1e-4); batch 4 here
+lr           = 5e-5          # run B (2e-4) overfit by epoch 2 on 21 train patients; 5e-5 over the full 90-epoch budget
 warmup_ratio = 0.10
 cos_lr       = True
 
-epochs      = 35            # budget rule: fill the given hours, don't stop early — 35 x 342 s (measured) = ~3.3 h of the 3.5 h budget
+epochs      = 90            # 8-10 h budget: 90 x ~355 s (measured 22/5/7 split, batch 4, bf16) = ~8.9 h
 batch       = 4              # measured: batch 4 + bf16 -> 4.05 GB peak VRAM, 287 ms/step (budget 5-6 GB of 8 GB)
-patience    = 35            # >= epochs: no early stop, the full time budget is used
+patience    = 90            # >= epochs: no early stop, the full time budget is used
+best_min_epoch = 10          # no best.pt saving before this epoch (run B peaked at epoch 2 = premature)
 use_bf16    = True           # autocast bf16: 2.5x faster than fp32 on RTX 4060 (measured 726 -> 287 ms/step)
 
 # ----Regularization
@@ -395,6 +399,7 @@ mlflow.log_params({
     "warmup_ratio": warmup_ratio,
     "cos_lr": cos_lr,
     "patience": patience,
+    "best_min_epoch": best_min_epoch,
     "weight_decay": weight_decay,
     "dropout": dropout,
     "label_smooth": label_smooth,
@@ -417,7 +422,8 @@ _run_config = {
     "model": {"weights": model_weights, "arch": _model_arch, "num_params_M": round(n_params / 1e6, 1),
               "num_frames": num_frames, "image_size": image_size, "dropout": dropout},
     "training": {"optimizer": optimizer, "lr": lr, "warmup_ratio": warmup_ratio, "cos_lr": cos_lr,
-                 "epochs": epochs, "batch": batch, "patience": patience, "weight_decay": weight_decay,
+                 "epochs": epochs, "batch": batch, "patience": patience, "best_min_epoch": best_min_epoch,
+                 "weight_decay": weight_decay,
                  "label_smooth": label_smooth, "use_class_weights": use_class_weights,
                  "grad_clip": grad_clip, "seed": seed, "device": device},
 }
@@ -477,7 +483,7 @@ for epoch in range(epochs):
           f"step {avg_step:.3f}s | VRAM {torch.cuda.max_memory_allocated()/1e9:.2f} GB | ETA {eta_h:.1f} h",
           flush=True)
 
-    if val_acc > best_val_acc:
+    if val_acc > best_val_acc and epoch + 1 >= best_min_epoch:
         best_val_acc = val_acc
         best_epoch = epoch + 1
         torch.save(model.state_dict(), os.path.join(weights_dir, "best.pt"))
@@ -485,6 +491,8 @@ for epoch in range(epochs):
         print(f"Early stopping: no val_acc improvement for {patience} epochs (best {best_val_acc*100:.2f}% @ epoch {best_epoch})")
         mlflow.log_param("stopped_epoch", epoch + 1)
         break
+
+torch.save(model.state_dict(), os.path.join(weights_dir, "final.pt"))   # end-of-training weights, independent of best.pt
 
 with open(os.path.join(run_metadata_dir, "epoch_metrics.csv"), "w", newline="") as f:
     writer = csv.DictWriter(f, fieldnames=list(epoch_log[0].keys()))
