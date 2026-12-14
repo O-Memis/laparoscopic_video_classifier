@@ -2,23 +2,21 @@ r"""
 Fine-tune a pretrained VideoMAE on the SLAM dataset (surgical laparoscopic motion
 classification, 7 classes, 4,097 clips, 34 patients, CC BY 4.0, figshare 28104782 v3).
 
-Settings cell and MLflow design follow prompts and documentations/example_codes/
-prototype_model_coco-obb.py (and its Jetson port): all hyperparameters as top-level
-variables, local file-based mlflow store in the repo, run_config.json + split_manifest.json,
-per-epoch metric logging, final split evaluations, GT-vs-prediction outputs, optional CV.
 
 Splits: patient_split = False -> official SLAM CSVs (clip-level, leaky: all 34 patients and
 310/316 base videos shared between train and test — verified 2026-12-09, see
-knowledge/experiments/). patient_split = True -> GroupShuffleSplit by Patient
+knowledge/experiments/). 
+
+patient_split = True -> GroupShuffleSplit by Patient
 (test_fraction of 34 patients to test, val_fraction of the rest to val, seed fixed),
-zero patient overlap asserted. Run B (the publishable one) uses patient_split = True.
+zero patient overlap asserted. 
 
 Frames: use_precomputed_frames = True reads the single memmap data/slam/frames16f32/all.npy
 (one-time CPU extraction via code/preprocess_slam_frames.py) so training is GPU-bound;
 False decodes mp4 per epoch with cv2 (slow, workers=0 on Windows).
 
 All artifacts (plots / weights / run_metadata / overlays) go ONLY into the mlflow run's
-artifact store under mlflow/<experiment>/<run_id>/artifacts/ — no outputs/ folder.
+artifact store under mlflow/<experiment>/<run_id>/artifacts/
 
 Run:  "C:\ProgramData\anaconda3\python.exe" code/train_videomae_slam.py
 """
@@ -75,56 +73,72 @@ frames_dir   = os.path.join(repo_root, "data", "slam", "frames16f32")   # v2 mem
 csv_dir      = os.path.join(repo_root, "data", "slam", "extracted")
 dataset_name = "slam_figshare_28104782_v3"
 
-# Data splitting (patient_split=False -> official CSVs used as-is, verified 2,864/611/622)
+
+
+# ----Data splitting (patient_split=False -> official CSVs used as-is, verified 2,864/611/622)
 patient_split       = True    # True = GroupShuffleSplit by Patient (honest, no leakage)
 test_fraction       = 0.18    # -> 22/5/7 patients = 2,939/578/580 clips = 71.7/14.1/14.2 % (train >= 70 %)
 val_fraction        = 0.15    # patient share of the rest to val
-k_folds             = 10      # used only when run_optional_cv = True
+k_folds             = 5      # used only when run_optional_cv = True
 run_optional_cv     = False
+
+
 
 # ----Model and optimization
 model_weights = "MCG-NJU/videomae-base-finetuned-kinetics"   # ViT-B 86M, K400 head -> 7 classes
 num_labels    = 7
 
 optimizer    = "adamw"
-lr           = 5e-5          # run B (2e-4) overfit by epoch 2 on 21 train patients; 5e-5 over the full 90-epoch budget
+lr           = 1e-4          
 warmup_ratio = 0.10
 cos_lr       = True
 
-epochs      = 90            # 8-10 h budget: 90 x ~355 s (measured 22/5/7 split, batch 4, bf16) = ~8.9 h
-batch       = 4              # measured: batch 4 + bf16 -> 4.05 GB peak VRAM, 287 ms/step (budget 5-6 GB of 8 GB)
-patience    = 90            # >= epochs: no early stop, the full time budget is used
-best_min_epoch = 10          # no best.pt saving before this epoch (run B peaked at epoch 2 = premature)
-use_bf16    = True           # autocast bf16: 2.5x faster than fp32 on RTX 4060 (measured 726 -> 287 ms/step)
+epochs      = 100            # 100 x ~350 seconds (measured 22/5/7 split, batch 4, bf16) = ~9.7 h
+batch       = 4              # measured: batch 4 + bf16 -> 4.05 GB peak VRAM, 287 ms/step (budget of 8 GB)
+patience    = 20            # early stop only if no val improvement for 60 epochs after best_min_epoch
+best_min_epoch = 40          # no best.pt saving before this epoch (run B peaked at epoch 2 = premature)
+use_bf16    = True           # autocast bf16: 2.5x faster than fp32 on RTX 4060 (measured 726 -> 287 ms/step); kept over grad accumulation 
+
+
 
 # ----Regularization
-weight_decay     = 0.01
-dropout          = 0.10
-label_smooth     = 0.1     # option to test, not guaranteed improvement
-use_class_weights = True   # option to test: weight rare classes higher in the loss
-grad_clip        = 1.0
+weight_decay     = 0.001
+dropout          = 0.2
+label_smooth     = 0    # no label smoothing
+use_class_weights = False  # plain CE: patient-wise train max/min class ratio is 5.39 — moderate, not serious imbalance
+grad_clip        = 2.0
+
 
 # ----Frames / pre-processing
 use_precomputed_frames = True   # True: read frames16f32/all.npy memmap; False: cv2-decode mp4 per epoch
 num_frames  = 16
 image_size  = 224
 
-# ----Device
+
+
+
+# Device
 device = "cuda:0" if torch.cuda.is_available() else "cpu"
 
 # workers=0: disables DataLoader multiprocessing, reduces Windows spawn issues
 workers = 0
+
+
 
 # ----Pilot caps (0 = full epoch / full split)
 pilot_max_train_steps = 0
 pilot_max_val_steps   = 0
 pilot_max_test_steps  = 0
 
-# ImageNet normalization, same as the VideoMAE pretraining processor
+
+
+# ----ImageNet normalization, same as the VideoMAE pretraining processor
 MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
 STD  = np.array([0.229, 0.224, 0.225], dtype=np.float32)
 
-# ----local MLflow tracking (same design as prototype_model_coco-obb.py)
+
+
+# local MLflow tracking (same design as prototype_model_coco-obb.py)
 _mlflow_dir         = os.path.join(repo_root, "mlflow")
 mlflow_tracking_uri = pathlib.Path(_mlflow_dir).as_uri()
 mlflow_experiment   = "VideoMAE-SLAM"
@@ -137,6 +151,7 @@ print("CUDA device    :", torch.cuda.get_device_name(0) if torch.cuda.is_availab
 print("Device assigned:", device)
 print(f"workers        : {workers}  (main-process loading)")
 print(f"MLflow store   : {_mlflow_dir}")
+
 
 
 #%% 3) Dataset import: SLAM CSVs + class names
@@ -157,6 +172,7 @@ print("official split sizes: train", len(train_csv), "val", len(val_csv), "test"
 print("patients:", df_all["Patient"].nunique(), "| clips:", len(df_all))
 
 
+
 #%% 4) Error checking
 
 missing = [fp for fp in df_all["file_path"]
@@ -171,6 +187,7 @@ if use_precomputed_frames:
 bad_label = int((~df_all["label"].isin(class_names)).sum())
 print("- out-of-range labels:", bad_label)
 assert bad_label == 0
+
 
 
 #%% 5) Split: official CSVs or patient-wise GroupShuffleSplit + manifest
@@ -198,6 +215,7 @@ if patient_split:
     print(f"- patients   : train {len(tr_p)} / val {len(va_p)} / test {len(te_p)}")
     assert not (tr_p & va_p) and not (tr_p & te_p) and not (va_p & te_p), "DATA LEAKAGE across patients"
     print("- patient-wise split OK: zero patient overlap between splits")
+
 
 
 #%% 6) Pre-processing + Dataset + DataLoader
@@ -262,6 +280,7 @@ class_weights = torch.tensor([len(train_df) / (num_classes * counts[name]) for n
 print("- class weights:", dict(zip(class_names, class_weights.cpu().numpy().round(3))))
 
 
+
 #%% 7) Model definition: pretrained VideoMAE, K400 head replaced by 7-class head
 
 config = AutoConfig.from_pretrained(model_weights)
@@ -276,8 +295,11 @@ n_params = sum(p.numel() for p in model.parameters())
 _model_arch = "videomae-base"
 print(f"model loaded: {model_weights} | {n_params/1e6:.1f}M params | grad checkpointing on | dropout {dropout}")
 
+
+
+
 # ONE criterion for train + val + test, so the reported losses are comparable.
-# (Passing labels= to the model would use its internal plain CE — do not do that.)
+
 criterion = nn.CrossEntropyLoss(weight=class_weights if use_class_weights else None,
                                 label_smoothing=label_smooth)
 optimizer_torch = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=weight_decay)
@@ -291,7 +313,9 @@ scheduler = get_cosine_schedule_with_warmup(
     num_training_steps=num_training_steps) if cos_lr else None
 
 
-#%% 8) MLflow run (design mirrors prototype_model_coco-obb.py) + training loop
+
+#%% 8) MLflow run  + training loop
+
 
 mlflow.set_tracking_uri(mlflow_tracking_uri)
 mlflow.set_experiment(mlflow_experiment)
@@ -504,12 +528,14 @@ mlflow.log_metrics({"best_val_acc": best_val_acc, "best_epoch": best_epoch,
                     "avg_step_sec": float(np.mean(step_times)),
                     "est_full_epoch_min": float(np.mean(step_times)) * len(train_loader) / 60})
 
-# training curves: loss + val metrics per epoch (same style as the OBB prototype plots)
+
+
+# training curves: loss + val metrics per epoch 
 ep = [r["epoch"] for r in epoch_log]
 fig, ax = plt.subplots(figsize=(9, 4))
 ax.plot(ep, [r["train_loss"] for r in epoch_log], label="train loss")
 ax.plot(ep, [r["val_loss"] for r in epoch_log], label="val loss")
-ax.set_xlabel("Epoch"); ax.set_ylabel("Loss (weighted CE + label smoothing)"); ax.legend()
+ax.set_xlabel("Epoch"); ax.set_ylabel("Loss (plain CE)"); ax.legend()
 ax.set_title("Loss per epoch — train vs val (same criterion)")
 plt.tight_layout(); plt.savefig(os.path.join(plots_dir, "curve_loss_train_vs_val.png"), dpi=120); plt.close(fig)
 
@@ -522,7 +548,9 @@ ax.set_title("Validation accuracy / F1 per epoch")
 plt.tight_layout(); plt.savefig(os.path.join(plots_dir, "curve_val_acc_f1.png"), dpi=120); plt.close(fig)
 
 
+
 #%% 9) Final test evaluation + GT-vs-prediction outputs
+
 
 # reload best checkpoint
 best_pt = os.path.join(weights_dir, "best.pt")
@@ -540,6 +568,8 @@ print(f"\nFINAL TEST | loss {test_loss:.4f} | acc {test_acc*100:.2f}% | F1w {tes
 mlflow.log_metrics({"test_loss": test_loss, "test_acc": test_acc, "test_f1_weighted": test_f1,
                     "test_precision_weighted": prec, "test_recall_weighted": rec,
                     "best_val_acc": best_val_acc, "best_epoch": best_epoch})
+
+
 
 cm = confusion_matrix(y_true, y_pred, labels=list(range(num_classes)))
 fig, ax = plt.subplots(figsize=(8, 6))
@@ -571,6 +601,7 @@ pred_df["pred"] = [class_names[p] for p in y_pred]
 pred_df["correct"] = pred_df["label"] == pred_df["pred"]
 pred_df.to_csv(os.path.join(run_metadata_dir, "gt_vs_pred_test.csv"), index=False)
 
+
 # GT vs prediction overlays: middle frame of 8 test clips, GT (green) vs pred (red) text
 n_overlay = 8
 for n, i in enumerate(np.linspace(0, n_eval - 1, n_overlay).round().astype(int)):
@@ -594,12 +625,14 @@ for n, i in enumerate(np.linspace(0, n_eval - 1, n_overlay).round().astype(int))
     cv2.imwrite(os.path.join(run_overlay_dir, f"{n:02d}_{os.path.basename(row['file_path']).replace('.mp4', '.png')}"), img)
 print(f"Done. {n_overlay} GT-vs-pred overlays saved to: {run_overlay_dir}")
 
-# plots/weights/run_metadata dirs live inside the mlflow artifact store already (see note above)
+# plots/weights/run_metadata dirs live inside the mlflow artifact store already 
 
 
 #%% 10) Optional PATIENT-wise K-fold CV (run_optional_cv = True)
+
 # Folds are split by PATIENT, never by clip: a patient must not appear on both sides,
-# otherwise the score answers "familiar patient" instead of "unseen patient".
+
+
 
 def patient_kfold(patients, k, seed_value):
     rng = random.Random(seed_value)
@@ -646,3 +679,4 @@ if manual_mlflow_run_started and mlflow.active_run():
     mlflow.end_run()
 
 print("artifacts:", _run_artifacts_root)
+
