@@ -7,9 +7,12 @@ Splits: patient_split = False -> official SLAM CSVs (clip-level, leaky: all 34 p
 310/316 base videos shared between train and test — verified 2026-12-09, see
 knowledge/experiments/). 
 
-patient_split = True -> GroupShuffleSplit by Patient
-(test_fraction of 34 patients to test, val_fraction of the rest to val, seed fixed),
-zero patient overlap asserted. 
+patient_split = True -> class-stratified patient split: a seeded random search over patient
+partitions keeps the class shares of val/test close to the whole dataset (test_fraction /
+val_fraction are clip shares), zero patient overlap asserted.
+
+Augmentation: use_augmentation = True applies one random flip / rotation / scale / translation /
+brightness / contrast / saturation draw per clip (shared by all frames), on GPU, train only.
 
 Frames: use_precomputed_frames = True reads the single memmap data/slam/frames16f32/all.npy
 (one-time CPU extraction via code/preprocess_slam_frames.py) so training is GPU-bound;
@@ -42,8 +45,8 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 from torch.utils.data import Dataset, DataLoader
-from sklearn.model_selection import GroupShuffleSplit
 from sklearn.metrics import (accuracy_score, f1_score, precision_score, recall_score,
                              confusion_matrix)
 import mlflow
@@ -76,9 +79,12 @@ dataset_name = "slam_figshare_28104782_v3"
 
 
 # ----Data splitting (patient_split=False -> official CSVs used as-is, verified 2,864/611/622)
-patient_split       = True    # True = GroupShuffleSplit by Patient (honest, no leakage)
-test_fraction       = 0.18    # -> 22/5/7 patients = 2,939/578/580 clips = 71.7/14.1/14.2 % (train >= 70 %)
-val_fraction        = 0.15    # patient share of the rest to val
+patient_split       = True    # True = class-stratified split by Patient (honest, no leakage)
+test_fraction       = 0.14    # target share of CLIPS in test (patients are never split)
+val_fraction        = 0.14    # target share of CLIPS in val
+split_tol           = 0.02    # accepted deviation from the target clip shares
+max_eval_share      = 0.10    # patients above this clip share (P474 = 23 %) stay in train
+split_trials        = 20000   # random patient partitions tried; the best class balance is kept
 k_folds             = 5      # used only when run_optional_cv = True
 run_optional_cv     = False
 
@@ -89,21 +95,21 @@ model_weights = "MCG-NJU/videomae-base-finetuned-kinetics"   # ViT-B 86M, K400 h
 num_labels    = 7
 
 optimizer    = "adamw"
-lr           = 1e-4          
+lr           = 5e-5
 warmup_ratio = 0.10
 cos_lr       = True
 
-epochs      = 100            # 100 x ~350 seconds (measured 22/5/7 split, batch 4, bf16) = ~9.7 h
-batch       = 4              # measured: batch 4 + bf16 -> 4.05 GB peak VRAM, 287 ms/step (budget of 8 GB)
-patience    = 20            # early stop only if no val improvement for 60 epochs after best_min_epoch
-best_min_epoch = 40          # no best.pt saving before this epoch (run B peaked at epoch 2 = premature)
-use_bf16    = True           # autocast bf16: 2.5x faster than fp32 on RTX 4060 (measured 726 -> 287 ms/step); kept over grad accumulation 
+epochs      = 90             # 90 x ~288 s (measured with new 20/6/8 split = 718 steps, batch 4, bf16, augmentation) = ~7.2 h, inside 7-9 h
+batch       = 4              # measured: batch 4 + bf16 -> 4.05 GB peak VRAM, 287 ms/step
+patience    = 90             # >= epochs: full budget is used, no early stop
+best_min_epoch = 40          # no best.pt saving before this epoch
+use_bf16    = True           # autocast bf16: 2.5x faster than fp32 on RTX 4060 (measured 726 -> 287 ms/step)
 
 
 
 # ----Regularization
 weight_decay     = 0.001
-dropout          = 0.2
+dropout          = 0.3   # classifier-head dropout only; encoder dropout stays at the pretrained value (0.0)
 label_smooth     = 0    # no label smoothing
 use_class_weights = False  # plain CE: patient-wise train max/min class ratio is 5.39 — moderate, not serious imbalance
 grad_clip        = 2.0
@@ -113,6 +119,18 @@ grad_clip        = 2.0
 use_precomputed_frames = True   # True: read frames16f32/all.npy memmap; False: cv2-decode mp4 per epoch
 num_frames  = 16
 image_size  = 224
+
+
+
+# ----Augmentation (train only; one random draw per clip, shared by all frames; names follow the YOLO example codes)
+use_augmentation = True
+fliplr      = 0.5    # horizontal flip probability
+degrees     = 20     # rotation, +- degrees
+translate   = 0.10   # shift, +- fraction of image size
+scale       = 0.10   # zoom, +- fraction (0.9-1.1)
+hsv_s       = 0.20   # saturation jitter
+hsv_v       = 0.20   # brightness jitter
+contrast    = 0.20   # contrast jitter
 
 
 
@@ -190,19 +208,39 @@ assert bad_label == 0
 
 
 
-#%% 5) Split: official CSVs or patient-wise GroupShuffleSplit + manifest
+#%% 5) Split: official CSVs or class-stratified patient-wise split + manifest
 
 def make_splits():
     if not patient_split:
         return train_csv.reset_index(drop=True), val_csv.reset_index(drop=True), test_csv.reset_index(drop=True)
-    gss_test = GroupShuffleSplit(n_splits=1, test_size=test_fraction, random_state=seed)
-    trainval_idx, test_idx = next(gss_test.split(df_all, groups=df_all["Patient"]))
-    rem = df_all.iloc[trainval_idx]
-    gss_val = GroupShuffleSplit(n_splits=1, test_size=val_fraction / (1 - test_fraction), random_state=seed)
-    train_idx, val_idx = next(gss_val.split(rem, groups=rem["Patient"]))
-    return (rem.iloc[train_idx].reset_index(drop=True),
-            rem.iloc[val_idx].reset_index(drop=True),
-            df_all.iloc[test_idx].reset_index(drop=True))
+    # sklearn's StratifiedGroupKFold was tried: P474 (23 % of clips) forces 2-4-patient folds, so a seeded random search is used
+    counts = pd.crosstab(df_all["Patient"], df_all["label"])
+    n = len(df_all)
+    size = counts.sum(axis=1)
+    eligible = size.index[size <= max_eval_share * n].values
+    global_share = counts.sum(axis=0).values / n
+    rng = np.random.default_rng(seed)
+    best_score, best = np.inf, None
+    for _ in range(split_trials):
+        perm = rng.permutation(eligible)
+        cum = np.cumsum(size[perm].values)
+        n_te = np.searchsorted(cum, test_fraction * n) + 1
+        n_end = np.searchsorted(cum, cum[n_te - 1] + val_fraction * n) + 1
+        te, va = perm[:n_te], perm[n_te:n_end]
+        c_te, c_va = counts.loc[te].sum(axis=0), counts.loc[va].sum(axis=0)
+        ok = (abs(c_te.sum() / n - test_fraction) <= split_tol and abs(c_va.sum() / n - val_fraction) <= split_tol
+              and len(te) >= 6 and len(va) >= 4 and (c_te > 0).all() and (c_va > 0).all())
+        if not ok:
+            continue
+        score = (abs(c_te.values / c_te.sum() - global_share).sum()
+                 + abs(c_va.values / c_va.sum() - global_share).sum())   # class-share distance to the full dataset
+        if score < best_score:
+            best_score, best = score, (te, va)
+    assert best is not None, "no valid patient partition found; relax split_tol / max_eval_share"
+    te, va = best
+    return (df_all[~df_all["Patient"].isin(np.concatenate([te, va]))].reset_index(drop=True),
+            df_all[df_all["Patient"].isin(va)].reset_index(drop=True),
+            df_all[df_all["Patient"].isin(te)].reset_index(drop=True))
 
 train_df, val_df, test_df = make_splits()
 
@@ -280,15 +318,41 @@ class_weights = torch.tensor([len(train_df) / (num_classes * counts[name]) for n
 print("- class weights:", dict(zip(class_names, class_weights.cpu().numpy().round(3))))
 
 
+# GPU clip augmentation: ONE random draw per clip, applied identically to all frames (keeps motion consistent).
+MEAN_T = torch.tensor(MEAN, device=device).view(1, 1, 3, 1, 1)
+STD_T  = torch.tensor(STD,  device=device).view(1, 1, 3, 1, 1)
+
+def augment_clips(x):
+    """x: (B, T, C, H, W) normalized float32 on GPU -> same shape, flip/affine + brightness/contrast/saturation."""
+    B, T, C, H, W = x.shape
+    u = lambda: (torch.rand(B, device=x.device) * 2 - 1)                  # uniform in [-1, 1], one value per clip
+    flip = 1 - 2 * (torch.rand(B, device=x.device) < fliplr).float()      # -1 = horizontal flip
+    ang  = u() * degrees * math.pi / 180
+    zoom = 1 + u() * scale
+    cos, sin = torch.cos(ang) / zoom, torch.sin(ang) / zoom
+    theta = torch.stack([torch.stack([cos * flip, -sin, u() * translate * 2], dim=1),
+                         torch.stack([sin * flip,  cos, u() * translate * 2], dim=1)], dim=1)   # (B, 2, 3)
+    grid = F.affine_grid(theta, (B, T * C, H, W), align_corners=False)
+    x = F.grid_sample(x.reshape(B, T * C, H, W), grid, padding_mode="zeros",
+                      align_corners=False).reshape(B, T, C, H, W)         # zero = mean colour after normalization
+    rgb = x * STD_T + MEAN_T                                              # back to [0, 1] for colour jitter
+    rgb = rgb * (1 + u() * hsv_v).view(B, 1, 1, 1, 1)                     # brightness
+    mu = rgb.mean(dim=(1, 2, 3, 4), keepdim=True)
+    rgb = (rgb - mu) * (1 + u() * contrast).view(B, 1, 1, 1, 1) + mu      # contrast
+    gray = rgb.mean(dim=2, keepdim=True)
+    rgb = (rgb - gray) * (1 + u() * hsv_s).view(B, 1, 1, 1, 1) + gray     # saturation
+    return (rgb.clamp(0, 1) - MEAN_T) / STD_T
+
+
+
 
 #%% 7) Model definition: pretrained VideoMAE, K400 head replaced by 7-class head
 
 config = AutoConfig.from_pretrained(model_weights)
 config.num_labels = num_labels
-config.hidden_dropout_prob = dropout
-config.attention_probs_dropout_prob = dropout
 model = VideoMAEForVideoClassification.from_pretrained(
     model_weights, config=config, ignore_mismatched_sizes=True)
+model.classifier = nn.Sequential(nn.Dropout(dropout), model.classifier)   # head dropout; HF head has none
 model.gradient_checkpointing_enable()     # keep activations small within the VRAM budget
 model.to(device)
 n_params = sum(p.numel() for p in model.parameters())
@@ -398,6 +462,17 @@ mlflow.log_params({
     "patient_split": patient_split,
     "test_fraction": test_fraction,
     "val_fraction": val_fraction,
+    "split_tol": split_tol,
+    "max_eval_share": max_eval_share,
+    "split_trials": split_trials,
+    "use_augmentation": use_augmentation,
+    "fliplr": fliplr,
+    "degrees": degrees,
+    "translate": translate,
+    "scale": scale,
+    "hsv_s": hsv_s,
+    "hsv_v": hsv_v,
+    "contrast": contrast,
     "train_size": len(train_df),
     "val_size": len(val_df),
     "test_size": len(test_df),
@@ -450,6 +525,9 @@ _run_config = {
                  "weight_decay": weight_decay,
                  "label_smooth": label_smooth, "use_class_weights": use_class_weights,
                  "grad_clip": grad_clip, "seed": seed, "device": device},
+    "augmentation": {"use_augmentation": use_augmentation, "fliplr": fliplr, "degrees": degrees,
+                     "translate": translate, "scale": scale, "hsv_s": hsv_s, "hsv_v": hsv_v,
+                     "contrast": contrast},
 }
 with open(os.path.join(run_metadata_dir, "run_config.json"), "w") as f:
     json.dump(_run_config, f, indent=2)
@@ -471,6 +549,8 @@ for epoch in range(epochs):
     for b in train_loader:
         ts = time.time()
         pixels = b["pixel_values"].to(device)
+        if use_augmentation:
+            pixels = augment_clips(pixels)
         labels = b["label"].to(device)
         with torch.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
             out = model(pixel_values=pixels)          # no labels= -> no internal loss
@@ -654,13 +734,17 @@ if run_optional_cv:
         f_tr = DataLoader(SLAMDataset(train_df.iloc[tr_idx]), batch_size=batch, shuffle=True, num_workers=workers)
         f_va = DataLoader(SLAMDataset(train_df.iloc[val_idx]), batch_size=batch, shuffle=False, num_workers=workers)
         m = VideoMAEForVideoClassification.from_pretrained(model_weights, config=config, ignore_mismatched_sizes=True)
+        m.classifier = nn.Sequential(nn.Dropout(dropout), m.classifier)
         m.gradient_checkpointing_enable(); m.to(device)
         opt = torch.optim.AdamW(m.parameters(), lr=lr, weight_decay=weight_decay)
         for _ in range(epochs):
             m.train()
             for b in f_tr:
+                pix = b["pixel_values"].to(device)
+                if use_augmentation:
+                    pix = augment_clips(pix)
                 with torch.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
-                    out = m(pixel_values=b["pixel_values"].to(device))
+                    out = m(pixel_values=pix)
                 loss = criterion(out.logits.float(), b["label"].to(device))
                 opt.zero_grad(); loss.backward(); opt.step()
         _, acc, _, _, _ = evaluate(f_va, mdl=m)

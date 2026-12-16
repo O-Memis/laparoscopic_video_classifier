@@ -4,9 +4,6 @@ This research project fine-tunes VideoMAE, a video transformer, to classify shor
 laparoscopic surgery clips. It uses the [SLAM dataset](https://doi.org/10.6084/m9.figshare.28104782.v3),
 which contains 4,097 clips from 34 patients and seven action categories.
 
-<br>
-
-**Status:** experimental research, not a clinical tool. 
 
 <br><br>
 
@@ -15,68 +12,80 @@ which contains 4,097 clips from 34 patients and seven action categories.
 1. Read the SLAM labels and video clips.
 2. Sample 16 frames from each clip and resize them to 224 x 224 pixels.
 3. Fine-tune a [VideoMAE model pretrained on Kinetics-400](https://huggingface.co/MCG-NJU/videomae-base-finetuned-kinetics).
+   Training clips are augmented on the GPU (flip, rotation, zoom, shift, brightness,
+   contrast, saturation); one random draw is applied to all frames of a clip.
 4. Evaluate on held-out clips and save metrics, predictions, and weights with MLflow.
 
 <br>
 
-The default script splits data by patient. This matters because clips from the
+The default script splits data by patient, and the patients are assigned to the
+splits so that the class shares of validation and test stay close to those of the
+whole dataset (about 70/14/16 % of the clips). This matters because clips from the
 same patient can look similar: sharing them between training and testing can
 make a model appear more accurate than it is on new patients.
 
 <br><br>
 
-## Preliminary results
+## Experiment results
 
-| Experiment | Test accuracy | Weighted F1 | Important limitation |
-|---|---:|---:|---|
-| Three-epoch pilot, supplied SLAM split | 95.98% | 96.05% | All 34 patients appear in every split; this is not an unseen-patient result. |
-| Patient-wise run | 63.79% | 64.08% | One run; seven test patients. |
+**VideoMAE-Base** — a video transformer with a Base-size
+encoder (~86M parameters) that was **pretrained on Kinetics-400**, a large dataset
+of short videos labeled with 400 human action classes. The pretrained model is
+fine-tuned on SLAM's 7 surgical action classes. <br>
+
+| Model | Split | Hyperparameters | Test metrics | Note |
+|---|---|---|---|---|
+| ViViT (dataset paper) | supplied, clip-level | lr 7e-5, 16 frames, 768^2 | accuracy 85.90% | leaky: all 34 patients in every split |
+| VideoMAE-Base (pretrained on Kinetics-400), 3-epoch pilot | supplied, clip-level | lr 1e-4, batch 2, weighted CE | accuracy 95.98%, F1-weighted 96.05% | same leaky split |
+| VideoMAE-Base (pretrained on Kinetics-400) | patient 21/6/7 | lr 2e-4, batch 4, weighted CE + smooth 0.1 | accuracy 63.79%, F1-weighted 64.08% | early-stopped ep 17 |
+| VideoMAE-Base (pretrained on Kinetics-400) | patient 22/5/7 | lr 5e-5, batch 4, weighted CE + smooth 0.1, 90 ep | accuracy 62.76%, F1-weighted 62.51% | |
+| VideoMAE-Base (pretrained on Kinetics-400) | patient 22/5/7 | lr 1e-4, batch 4, plain CE, 100 ep | accuracy 58.97%, F1-weighted 59.24% | |
+| VideoMAE-Base (pretrained on Kinetics-400) | patient 22/5/7 | lr 5e-5, batch 4, plain CE, 90 ep | accuracy 58.62%, F1-weighted 58.73% | |
+| VideoMAE-Base (pretrained on Kinetics-400) | patient 20/6/8, stratified | lr 5e-5, batch 4, plain CE, GPU augmentation, head dropout 0.3, 90 ep | accuracy 72.91%, F1-weighted 72.43% | best |
 
 <br>
 
-The patient-wise run used 21 training, six validation, and seven test patients. <br>
-It is a preliminary result, not a clinical validation. The dataset paper reports
-ViViT results on its supplied split; they cannot be directly compared with a
-patient-wise result. The current script's default split and settings have since
-changed, so running it will not reproduce that earlier run exactly.
+Patient-wise runs use disjoint patient groups. Bootstrap 95% intervals span roughly
+39-85% (only 7-8 test patients per run). 
 
 <br><br>
 
-## Files
+## Split protocol and comparability with the dataset paper
 
-```text
-code/
-  preprocess_slam_frames.py  Prepare a frame cache.
-  train_videomae_slam.py     Train and evaluate VideoMAE.
-```
-<br>
+The dataset paper reports a ViViT test accuracy of 85.90% on the supplied split.
+The following points were verified from the dataset files, the paper, and the
+authors' public code (checked 2026-12-16): <br>
 
-Datasets, cached frames, trained weights, and MLflow runs are not included in
-the repository. They must be obtained or generated separately.
+- The supplied split is clip-level (70/15/15 %) and stratified by class. All 34
+  patients appear in train, validation, and test.
+- Clips are consecutive 30-frame chunks (`_partN`) of the same action segment.
+  For 95.5% of the test clips, a neighbouring chunk of the same segment is present
+  in train or validation; 87% of the segments span more than one split, and 99% of
+  the test videos also occur in train.
+- The paper's per-class test accuracies correspond to the 622 clips of the
+  supplied `test.csv`. The reference ViViT is a small model trained from scratch
+  (dimension 192, depth 4), with per-frame augmentation.
+- Among the 21 works citing the dataset paper (OpenAlex, 2026-12-16), no
+  patient-wise SLAM benchmark was found. For some of them only the abstract or
+  README could be checked. <br>
+
+Therefore, 85.90% (and the 95.98% pilot above) cannot be compared with the
+patient-wise results; both measure partly the recognition of near-duplicate clips
+from the same recordings.
+
+<br><br>
+
+## Future implementations
+
+- Higher input resolution (the 224 x 224 cache would have to be regenerated).
+- Freezing the first transformer blocks and fine-tuning only the remaining ones
+  (gradient checkpointing must then use `use_reentrant=False`).
+- Reporting patient-wise cross-validation (mean and standard deviation) instead of
+  a single seven-patient test split.
+- Reducing the influence of patient 474, who provides 23% of all clips.
 
 <br><br>
 
-## Setup
-
-The scripts were developed on Windows with Python from Anaconda, an NVIDIA
-RTX 4060 GPU, and CUDA-enabled PyTorch. The current training script assumes a
-CUDA GPU and defaults to bfloat16; CPU-only execution is not supported reliably.
-Use a GPU that supports bfloat16, or review the script settings before running. <br>
-
-The observed environment includes PyTorch 2.5.1 with CUDA 12.1, Transformers
-4.57.3, NumPy 1.26.4, pandas 2.3.3, OpenCV 4.10.0, scikit-learn 1.4.2,
-Matplotlib 3.8.4, and MLflow 3.12.0. There is no dependency lock file yet.
-Install a compatible PyTorch build using the
-[official instructions](https://pytorch.org/get-started/locally/), then install
-the remaining packages in your chosen Python environment, for example:
-
-```powershell
-python -m pip install "transformers==4.57.3" "numpy==1.26.4" "pandas==2.3.3" "opencv-python==4.10.0.84" "scikit-learn==1.4.2" "matplotlib==3.8.4" "mlflow==3.12.0"
-```
-
-No packages are installed automatically by the repository.
-
-<br><br>
 
 ### Prepare the data
 
@@ -105,7 +114,7 @@ version 3 API did not provide a license value when checked; the
 
 <br><br>
 
-### Prepare the frame cache
+### Prepare the frame cache (optional)
 
 From the project root:
 
@@ -155,4 +164,4 @@ Open the address printed by MLflow in a browser.
 - The pretrained [model card](https://huggingface.co/MCG-NJU/videomae-base-finetuned-kinetics)
   lists CC BY-NC 4.0. Dataset, model, and article terms are separate; check each
   before reuse, especially for commercial purposes.
-- No license for this repository's own code has been specified yet.
+
