@@ -1,7 +1,7 @@
 # Video-Based Learning for Surgical Action Recognition
 
 This research project fine-tunes VideoMAE, a video transformer, to classify short
-laparoscopic surgery clips. It uses the [SLAM dataset](https://doi.org/10.6084/m9.figshare.28104782.v3),
+**laparoscopic surgery clips**. It uses the [SLAM dataset](https://doi.org/10.6084/m9.figshare.28104782.v3),
 which contains 4,097 clips from 34 patients and seven action categories.
 
 
@@ -35,13 +35,14 @@ fine-tuned on SLAM's 7 surgical action classes. <br>
 
 | Model | Split | Hyperparameters | Test metrics | Note |
 |---|---|---|---|---|
-| ViViT (dataset paper) | supplied, clip-level | lr 7e-5, 16 frames, 768^2 | accuracy 85.90% | leaky: all 34 patients in every split |
-| VideoMAE-Base (pretrained on Kinetics-400), 3-epoch pilot | supplied, clip-level | lr 1e-4, batch 2, weighted CE | accuracy 95.98%, F1-weighted 96.05% | same leaky split |
+| ViViT (dataset paper) | splitting by the supplied CSV file, clip-level | lr 7e-5, 16 frames, 768^2 | accuracy 85.90% | data leakage: all 34 patients in every split |
+| VideoMAE-Base (pretrained on Kinetics-400) | supplied CSV, clip-level | lr 5e-5, batch 4, plain CE, GPU augmentation, head dropout 0.3, 80 ep | **accuracy 97.43%, F1-weighted 97.38%** | improves the paper's 85.90% in a leaky split |
 | VideoMAE-Base (pretrained on Kinetics-400) | patient 21/6/7 | lr 2e-4, batch 4, weighted CE + smooth 0.1 | accuracy 63.79%, F1-weighted 64.08% | early-stopped ep 17 |
 | VideoMAE-Base (pretrained on Kinetics-400) | patient 22/5/7 | lr 5e-5, batch 4, weighted CE + smooth 0.1, 90 ep | accuracy 62.76%, F1-weighted 62.51% | |
 | VideoMAE-Base (pretrained on Kinetics-400) | patient 22/5/7 | lr 1e-4, batch 4, plain CE, 100 ep | accuracy 58.97%, F1-weighted 59.24% | |
 | VideoMAE-Base (pretrained on Kinetics-400) | patient 22/5/7 | lr 5e-5, batch 4, plain CE, 90 ep | accuracy 58.62%, F1-weighted 58.73% | |
-| VideoMAE-Base (pretrained on Kinetics-400) | patient 20/6/8, stratified | lr 5e-5, batch 4, plain CE, GPU augmentation, head dropout 0.3, 90 ep | accuracy 72.91%, F1-weighted 72.43% | best |
+| VideoMAE-Base (pretrained on Kinetics-400) | patient 20/6/8, stratified | lr 5e-5, batch 4, plain CE, GPU augmentation, head dropout 0.3, 90 ep | **accuracy 72.91%, F1-weighted 72.43%** | best patient-wise result so far |
+
 
 <br>
 
