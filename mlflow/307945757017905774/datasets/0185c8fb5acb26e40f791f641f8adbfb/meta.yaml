@@ -1,0 +1,7 @@
+digest: 080f9f18
+name: slam_figshare_28104782_v3
+profile: '{"features_shape": [1, 3], "features_size": 3, "features_nbytes": 12}'
+schema: '{"mlflow_tensorspec": {"features": "[{\"type\": \"tensor\", \"tensor-spec\":
+  {\"dtype\": \"float32\", \"shape\": [-1, 3]}}]", "targets": null}}'
+source: '{"uri": "C:\\Users\\EXCALIBUR\\Desktop\\Python\\CODES\\laparoscopic_video_classifier\\data\\slam\\extracted\\train.csv"}'
+source_type: local

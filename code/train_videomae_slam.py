@@ -79,7 +79,7 @@ dataset_name = "slam_figshare_28104782_v3"
 
 
 # ----Data splitting (patient_split=False -> official CSVs used as-is, verified 2,864/611/622)
-patient_split       = True    # True = class-stratified split by Patient (honest, no leakage)
+patient_split       = False   # False = official SLAM CSVs (2,864/611/622); True = class-stratified patient split
 test_fraction       = 0.14    # target share of CLIPS in test (patients are never split)
 val_fraction        = 0.14    # target share of CLIPS in val
 split_tol           = 0.02    # accepted deviation from the target clip shares
@@ -99,9 +99,9 @@ lr           = 5e-5
 warmup_ratio = 0.10
 cos_lr       = True
 
-epochs      = 90             # 90 x ~288 s (measured with new 20/6/8 split = 718 steps, batch 4, bf16, augmentation) = ~7.2 h, inside 7-9 h
+epochs      = 80             # 80 x ~287 s (official split = 716 steps, batch 4, bf16, augmentation) = ~6.4 h, inside 6-8 h
 batch       = 4              # measured: batch 4 + bf16 -> 4.05 GB peak VRAM, 287 ms/step
-patience    = 90             # >= epochs: full budget is used, no early stop
+patience    = 80             # >= epochs: full budget is used, no early stop
 best_min_epoch = 40          # no best.pt saving before this epoch
 use_bf16    = True           # autocast bf16: 2.5x faster than fp32 on RTX 4060 (measured 726 -> 287 ms/step)
 

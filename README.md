@@ -41,7 +41,8 @@ fine-tuned on SLAM's 7 surgical action classes. <br>
 | VideoMAE-Base (pretrained on Kinetics-400) | patient 22/5/7 | lr 5e-5, batch 4, weighted CE + smooth 0.1, 90 ep | accuracy 62.76%, F1-weighted 62.51% | |
 | VideoMAE-Base (pretrained on Kinetics-400) | patient 22/5/7 | lr 1e-4, batch 4, plain CE, 100 ep | accuracy 58.97%, F1-weighted 59.24% | |
 | VideoMAE-Base (pretrained on Kinetics-400) | patient 22/5/7 | lr 5e-5, batch 4, plain CE, 90 ep | accuracy 58.62%, F1-weighted 58.73% | |
-| VideoMAE-Base (pretrained on Kinetics-400) | patient 20/6/8, stratified | lr 5e-5, batch 4, plain CE, GPU augmentation, head dropout 0.3, 90 ep | **accuracy 72.91%, F1-weighted 72.43%** | best patient-wise result so far |
+| VideoMAE-Base (pretrained on Kinetics-400) | patient 20/6/8, stratified | lr 5e-5, batch 4, plain CE, GPU augmentation, head dropout 0.3, 90 ep | accuracy 72.91%, F1-weighted 72.43% | |
+| ViViT-Base (pretrained on Kinetics-400) | patient 20/6/8, stratified | lr 5e-5, batch 4, plain CE, GPU augmentation, head dropout 0.3, 78 ep | **accuracy 75.70%, F1-weighted 75.64%** | best patient-wise result so far |
 
 
 <br>
