@@ -1,0 +1,62 @@
+{
+  "run_name": "2026-12-23_23-34__vivit-b-16x2__patient_split=True",
+  "source_script": "C:\\Users\\EXCALIBUR\\Desktop\\Python\\CODES\\laparoscopic_video_classifier\\code\\train_vivit_slam.py",
+  "dataset": {
+    "name": "slam_figshare_28104782_v3",
+    "clips": 4097,
+    "patients": 34,
+    "num_classes": 7,
+    "class_names": [
+      "AbdominalEntry",
+      "HookCut",
+      "LocPanoView",
+      "Needle",
+      "PanoView",
+      "Suction",
+      "UseClipper"
+    ]
+  },
+  "splits": {
+    "patient_split": true,
+    "test_fraction": 0.14,
+    "val_fraction": 0.14,
+    "train": 2870,
+    "val": 581,
+    "test": 646,
+    "k_folds": 5
+  },
+  "model": {
+    "weights": "google/vivit-b-16x2-kinetics400",
+    "arch": "vivit-b-16x2",
+    "num_params_M": 87.4,
+    "num_frames": 16,
+    "image_size": 224,
+    "dropout": 0.3
+  },
+  "training": {
+    "optimizer": "adamw",
+    "lr": 5e-05,
+    "warmup_ratio": 0.1,
+    "cos_lr": true,
+    "epochs": 84,
+    "batch": 8,
+    "patience": 84,
+    "best_min_epoch": 40,
+    "weight_decay": 0.001,
+    "label_smooth": 0,
+    "use_class_weights": false,
+    "grad_clip": 2.0,
+    "seed": 42,
+    "device": "cuda:0"
+  },
+  "augmentation": {
+    "use_augmentation": true,
+    "fliplr": 0.5,
+    "degrees": 20,
+    "translate": 0.1,
+    "scale": 0.1,
+    "hsv_s": 0.2,
+    "hsv_v": 0.2,
+    "contrast": 0.2
+  }
+}

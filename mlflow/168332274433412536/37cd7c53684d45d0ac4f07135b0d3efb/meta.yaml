@@ -1,0 +1,14 @@
+artifact_uri: file:///C:/Users/EXCALIBUR/Desktop/Python/CODES/laparoscopic_video_classifier/mlflow/168332274433412536/37cd7c53684d45d0ac4f07135b0d3efb/artifacts
+end_time: 1798451735054
+entry_point_name: ''
+experiment_id: '168332274433412536'
+lifecycle_stage: active
+run_id: 37cd7c53684d45d0ac4f07135b0d3efb
+run_name: 2026-12-28_03-23__videomaev2-base__patient_split=True
+source_name: ''
+source_type: 4
+source_version: ''
+start_time: 1798417397820
+status: 3
+tags: []
+user_id: EXCALIBUR
