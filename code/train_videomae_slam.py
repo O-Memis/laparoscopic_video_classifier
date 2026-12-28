@@ -51,7 +51,9 @@ from sklearn.metrics import (accuracy_score, f1_score, precision_score, recall_s
                              confusion_matrix)
 import mlflow
 
-from transformers import AutoConfig, VideoMAEForVideoClassification, get_cosine_schedule_with_warmup
+from transformers import get_cosine_schedule_with_warmup
+from huggingface_hub import hf_hub_download
+from code.model_videomaev2 import VideoMAEv2, VideoMAEv2Config   # local copy of OpenGVLab/VideoMAEv2 custom code (code/modeling_videomaev2.py)
 
 
 #%% 2) Settings
@@ -79,7 +81,7 @@ dataset_name = "slam_figshare_28104782_v3"
 
 
 # ----Data splitting (patient_split=False -> official CSVs used as-is, verified 2,864/611/622)
-patient_split       = False   # False = official SLAM CSVs (2,864/611/622); True = class-stratified patient split
+patient_split       = True    # False = official SLAM CSVs (2,864/611/622); True = class-stratified patient split
 test_fraction       = 0.14    # target share of CLIPS in test (patients are never split)
 val_fraction        = 0.14    # target share of CLIPS in val
 split_tol           = 0.02    # accepted deviation from the target clip shares
@@ -91,7 +93,7 @@ run_optional_cv     = False
 
 
 # ----Model and optimization
-model_weights = "MCG-NJU/videomae-base-finetuned-kinetics"   # ViT-B 86M, K400 head -> 7 classes
+model_weights = "OpenGVLab/VideoMAEv2-Base"   # VideoMAE V2-B, pretrained on UnlabeledHybrid-1M (dual masking); 7-class head added on top
 num_labels    = 7
 
 optimizer    = "adamw"
@@ -99,9 +101,9 @@ lr           = 5e-5
 warmup_ratio = 0.10
 cos_lr       = True
 
-epochs      = 80             # 80 x ~287 s (official split = 716 steps, batch 4, bf16, augmentation) = ~6.4 h, inside 6-8 h
-batch       = 4              # measured: batch 4 + bf16 -> 4.05 GB peak VRAM, 287 ms/step
-patience    = 80             # >= epochs: full budget is used, no early stop
+epochs      = 48             # 48 x ~700 s (patient split = 718 steps, batch 4, bf16, measured 0.94 s/step + val) = ~9.3 h, inside 8-11 h
+batch       = 4              # measured: batch 4 + bf16 + with_cp -> 3.44 GB peak VRAM (VideoMAE v2 smoke), inside 2-6 GB
+patience    = 48             # >= epochs: full budget is used, no early stop
 best_min_epoch = 40          # no best.pt saving before this epoch
 use_bf16    = True           # autocast bf16: 2.5x faster than fp32 on RTX 4060 (measured 726 -> 287 ms/step)
 
@@ -346,18 +348,28 @@ def augment_clips(x):
 
 
 
-#%% 7) Model definition: pretrained VideoMAE, K400 head replaced by 7-class head
+#%% 7) Model definition: pretrained VideoMAE V2-Base (custom code), 7-class head added on top
 
-config = AutoConfig.from_pretrained(model_weights)
-config.num_labels = num_labels
-model = VideoMAEForVideoClassification.from_pretrained(
-    model_weights, config=config, ignore_mismatched_sizes=True)
-model.classifier = nn.Sequential(nn.Dropout(dropout), model.classifier)   # head dropout; HF head has none
-model.gradient_checkpointing_enable()     # keep activations small within the VRAM budget
+# VideoMAE V2 is not native in transformers 4.57.3: use the official custom modeling code
+# (copied to code/modeling_videomaev2.py). The HF checkpoint is the UnlabeledHybrid-1M
+# pretrained encoder (num_classes=0), so the 7-class head is newly initialized.
+_cfg_json = json.load(open(hf_hub_download(model_weights, "config.json")))
+_model_cfg = dict(_cfg_json["model_config"])
+_model_cfg["num_classes"] = num_labels
+_model_cfg["with_cp"] = True                 # per-block torch.utils.checkpoint (repo's own grad ckpt)
+_model_cfg["head_drop_rate"] = dropout        # head dropout, native to the custom VisionTransformer
+config = VideoMAEv2Config(model_config=_model_cfg)
+model = VideoMAEv2.from_pretrained(model_weights, config=config)
 model.to(device)
 n_params = sum(p.numel() for p in model.parameters())
-_model_arch = "videomae-base"
-print(f"model loaded: {model_weights} | {n_params/1e6:.1f}M params | grad checkpointing on | dropout {dropout}")
+_model_arch = "videomaev2-base"
+print(f"model loaded: {model_weights} | {n_params/1e6:.1f}M params | with_cp on | head dropout {dropout}")
+
+def model_logits(out):
+    return out if torch.is_tensor(out) else out.logits   # custom v2 forward returns a plain tensor
+
+def to_model_input(pixels):
+    return pixels.permute(0, 2, 1, 3, 4)   # (B, T, C, H, W) -> (B, C, T, H, W), as the custom PatchEmbed expects
 
 
 
@@ -408,10 +420,11 @@ def evaluate(loader, max_steps=0, mdl=None):
             pixels = b["pixel_values"].to(device)
             labels = b["label"].to(device)
             with torch.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
-                out = mdl(pixel_values=pixels)
-            running += criterion(out.logits.float(), labels).item()
+                out = mdl(pixel_values=to_model_input(pixels))
+            logits = model_logits(out)
+            running += criterion(logits.float(), labels).item()
             y_true.extend(labels.cpu().numpy())
-            y_pred.extend(out.logits.argmax(dim=1).cpu().numpy())
+            y_pred.extend(logits.argmax(dim=1).cpu().numpy())
             n_batches += 1
             if max_steps > 0 and n_batches >= max_steps:
                 break
@@ -553,8 +566,8 @@ for epoch in range(epochs):
             pixels = augment_clips(pixels)
         labels = b["label"].to(device)
         with torch.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
-            out = model(pixel_values=pixels)          # no labels= -> no internal loss
-        loss = criterion(out.logits.float(), labels)  # same criterion as val/test
+            out = model(pixel_values=to_model_input(pixels))   # no labels= -> no internal loss
+        loss = criterion(model_logits(out).float(), labels)    # same criterion as val/test
         optimizer_torch.zero_grad()
         loss.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=grad_clip)
@@ -733,9 +746,8 @@ if run_optional_cv:
         assert not set(train_df.iloc[tr_idx]["Patient"]) & set(val_patients), "patient leakage in fold"
         f_tr = DataLoader(SLAMDataset(train_df.iloc[tr_idx]), batch_size=batch, shuffle=True, num_workers=workers)
         f_va = DataLoader(SLAMDataset(train_df.iloc[val_idx]), batch_size=batch, shuffle=False, num_workers=workers)
-        m = VideoMAEForVideoClassification.from_pretrained(model_weights, config=config, ignore_mismatched_sizes=True)
-        m.classifier = nn.Sequential(nn.Dropout(dropout), m.classifier)
-        m.gradient_checkpointing_enable(); m.to(device)
+        m = VideoMAEv2.from_pretrained(model_weights, config=config)
+        m.to(device)
         opt = torch.optim.AdamW(m.parameters(), lr=lr, weight_decay=weight_decay)
         for _ in range(epochs):
             m.train()
@@ -744,8 +756,8 @@ if run_optional_cv:
                 if use_augmentation:
                     pix = augment_clips(pix)
                 with torch.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
-                    out = m(pixel_values=pix)
-                loss = criterion(out.logits.float(), b["label"].to(device))
+                    out = m(pixel_values=to_model_input(pix))
+                loss = criterion(model_logits(out).float(), b["label"].to(device))
                 opt.zero_grad(); loss.backward(); opt.step()
         _, acc, _, _, _ = evaluate(f_va, mdl=m)
         cv_scores.append(acc)

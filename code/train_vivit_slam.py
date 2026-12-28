@@ -99,9 +99,9 @@ lr           = 5e-5
 warmup_ratio = 0.10
 cos_lr       = True
 
-epochs      = 78             # 78 x ~440 s (patient split = 718 steps, batch 4, bf16, measured 0.56 s/step + val) = ~9.5 h, inside 8-11 h
-batch       = 4              # measured: batch 4 + bf16 + grad ckpt -> 2.17 GB peak VRAM (ViViT), 0.56 s/step
-patience    = 78             # >= epochs: full budget is used, no early stop
+epochs      = 84             # 84 x ~430 s (patient split = 359 steps at batch 8, measured 1.06 s/step + val) = ~10.0 h, inside 9-11 h
+batch       = 8              # measured: batch 8 + bf16 + grad ckpt -> 2.73 GB peak VRAM (ViViT), well under 7 GB
+patience    = 84             # >= epochs: full budget is used, no early stop
 best_min_epoch = 40          # no best.pt saving before this epoch
 use_bf16    = True           # autocast bf16: 2.5x faster than fp32 on RTX 4060 (measured 726 -> 287 ms/step)
 

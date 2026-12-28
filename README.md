@@ -43,6 +43,8 @@ fine-tuned on SLAM's 7 surgical action classes. <br>
 | VideoMAE-Base (pretrained on Kinetics-400) | patient 22/5/7 | lr 5e-5, batch 4, plain CE, 90 ep | accuracy 58.62%, F1-weighted 58.73% | |
 | VideoMAE-Base (pretrained on Kinetics-400) | patient 20/6/8, stratified | lr 5e-5, batch 4, plain CE, GPU augmentation, head dropout 0.3, 90 ep | accuracy 72.91%, F1-weighted 72.43% | |
 | ViViT-Base (pretrained on Kinetics-400) | patient 20/6/8, stratified | lr 5e-5, batch 4, plain CE, GPU augmentation, head dropout 0.3, 78 ep | **accuracy 75.70%, F1-weighted 75.64%** | best patient-wise result so far |
+| ViViT-Base (pretrained on Kinetics-400) | patient 20/6/8, stratified | lr 5e-5, batch 8, plain CE, GPU augmentation, head dropout 0.3, 84 ep | accuracy 73.37%, F1-weighted 73.21% | batch-size follow-up; within noise of batch 4 |
+| VideoMAE V2-Base (pretrained on UnlabeledHybrid-1M) | patient 20/6/8, stratified | lr 5e-5, batch 4, plain CE, GPU augmentation, head dropout 0.3, 48 ep | accuracy 73.53%, F1-weighted 73.40% | custom modeling code from OpenGVLab/VideoMAEv2 |
 
 
 <br>
@@ -146,7 +148,10 @@ python code\train_videomae_slam.py
 
 The first run may download the pretrained model from Hugging Face. Training can
 take several hours and writes checkpoints and results to the local `mlflow/`
-directory. The script selects the checkpoint with the best validation accuracy.
+directory (single experiment `VideoMAE-SLAM`; all runs, including the ViViT ones,
+live in its one folder). The script selects the checkpoint with the best validation accuracy.
+For the VideoMAE V2 run, the official model code is kept locally as
+`code/model_videomaev2.py` (renamed from `modeling_videomaev2.py`).
 To view runs after one exists:
 
 ```powershell
